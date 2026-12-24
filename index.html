@@ -28,6 +28,9 @@
 
         .edit-btn-sec { margin-left: 6px; font-size: 0.9em; opacity: 0.4; cursor: pointer; }
         .edit-btn-sec:hover { opacity: 1; }
+        .close-btn-sec { margin-left: 4px; font-size: 1em; opacity: 0.4; cursor: pointer; }
+        .close-btn-sec:hover { opacity: 1; color: #ff3b30; }
+        .section-tab.dragging { opacity: 0.4; }
 
         .add-section-btn { background: none; border: none; font-size: 1.2em; cursor: pointer; color: #555; padding: 0 10px; margin-bottom: 3px; }
 
@@ -107,6 +110,12 @@
         window.activeTabId = null;
         let saveTimeout = null;
         let draggedTabId = null;
+        let draggedSectionId = null;
+
+        // HTMLとして解釈されないように記号を置き換える
+        function esc(str) {
+            return String(str ?? "").replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+        }
 
         window.checkPass = function() {
             if (document.getElementById('pass-input').value === "lab123") { 
@@ -162,19 +171,25 @@
         // ====== ドラッグ＆ドロップ（入れ替え ＆ セクション間移動） ======
         window.handleDragStart = function(e, id) {
             draggedTabId = id;
+            e.dataTransfer.effectAllowed = 'move';
+            e.dataTransfer.setData('text/plain', id); // Firefox/Safari ではデータがないとドラッグが始まらない
             e.target.classList.add('dragging');
+        };
+        window.handleSectionDragStart = function(e, id) {
+            draggedSectionId = id;
+            e.dataTransfer.effectAllowed = 'move';
+            e.dataTransfer.setData('text/plain', id); // Firefox/Safari ではデータがないとドラッグが始まらない
+            e.currentTarget.classList.add('dragging');
         };
         window.handleDragOver = function(e) {
             e.preventDefault();
             // セクションの上に持ってきた時に色を変える（演出）
-            if(e.target.classList.contains('section-tab')) {
-                e.target.classList.add('drag-over');
-            }
+            const sec = e.target.closest && e.target.closest('.section-tab');
+            if (sec) sec.classList.add('drag-over');
         };
         window.handleDragLeave = function(e) {
-            if(e.target.classList.contains('section-tab')) {
-                e.target.classList.remove('drag-over');
-            }
+            const sec = e.target.closest && e.target.closest('.section-tab');
+            if (sec) sec.classList.remove('drag-over');
         };
         window.handleDropOnTab = function(e, targetId) {
             e.preventDefault();
@@ -188,7 +203,19 @@
         // セクションにドロップした時の処理
         window.handleDropOnSection = function(e, targetSectionId) {
             e.preventDefault();
-            e.target.classList.remove('drag-over');
+            document.querySelectorAll('.section-tab.drag-over').forEach(el => el.classList.remove('drag-over'));
+            // セクションどうしの並べ替え
+            if (draggedSectionId) {
+                if (draggedSectionId !== targetSectionId) {
+                    const oldIndex = window.sections.findIndex(s => s.id === draggedSectionId);
+                    const newIndex = window.sections.findIndex(s => s.id === targetSectionId);
+                    const [moved] = window.sections.splice(oldIndex, 1);
+                    window.sections.splice(newIndex, 0, moved);
+                    renderUI(); saveToCloud();
+                }
+                draggedSectionId = null;
+                return;
+            }
             if (!draggedTabId) return;
             
             const tab = window.tabs.find(t => t.id === draggedTabId);
@@ -202,6 +229,7 @@
         window.handleDragEnd = function(e) {
             e.target.classList.remove('dragging');
             draggedTabId = null;
+            draggedSectionId = null;
         };
 
         // ====== 入力・操作系 ======
@@ -230,6 +258,20 @@
             const sec = window.sections.find(s => s.id === id);
             const newName = prompt("セクション名を入力:", sec.title);
             if (newName && newName.trim()) { sec.title = newName.trim(); renderUI(); saveToCloud(); }
+        };
+        window.deleteSection = function(event, id) {
+            event.stopPropagation();
+            if (window.sections.length <= 1) return alert("最後のセクションは削除できません。");
+            const sec = window.sections.find(s => s.id === id);
+            const count = window.tabs.filter(t => t.sectionId === id).length;
+            if (!confirm(`セクション「${sec.title}」と、その中のメモ${count}件を削除しますか？`)) return;
+            window.sections = window.sections.filter(s => s.id !== id);
+            window.tabs = window.tabs.filter(t => t.sectionId !== id);
+            if (window.activeSectionId === id) {
+                window.switchSection(window.sections[0].id);
+            } else {
+                renderUI(); saveToCloud();
+            }
         };
         window.switchSection = function(id) {
             window.activeSectionId = id;
@@ -276,11 +318,15 @@
                 secHtml += `
                     <div class="section-tab ${isActive ? 'active' : ''}" 
                          onclick="switchSection('${sec.id}')"
+                         draggable="true"
+                         ondragstart="handleSectionDragStart(event, '${sec.id}')"
                          ondragover="handleDragOver(event)"
                          ondragleave="handleDragLeave(event)"
-                         ondrop="handleDropOnSection(event, '${sec.id}')">
-                        ${sec.title}
+                         ondrop="handleDropOnSection(event, '${sec.id}')"
+                         ondragend="handleDragEnd(event)">
+                        ${esc(sec.title)}
                         <span class="edit-btn-sec" title="名前変更" onclick="renameSection(event, '${sec.id}')">✏️</span>
+                        <span class="close-btn-sec" title="セクションを削除" onclick="deleteSection(event, '${sec.id}')">×</span>
                     </div>`;
             });
             secHtml += `<button class="add-section-btn" onclick="addSection()">+</button>`;
@@ -299,7 +345,7 @@
                          ondragover="handleDragOver(event)" 
                          ondrop="handleDropOnTab(event, '${tab.id}')" 
                          ondragend="handleDragEnd(event)">
-                        <span class="tab-title">${tab.title}</span>
+                        <span class="tab-title">${esc(tab.title)}</span>
                         <span class="edit-btn" onclick="renameTab(event, '${tab.id}')">✏️</span>
                         <span class="close-btn" onclick="deleteTab(event, '${tab.id}')">×</span>
                     </div>`;
